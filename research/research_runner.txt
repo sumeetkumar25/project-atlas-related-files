@@ -1305,23 +1305,70 @@ class ResearchRunner:
                     # ================================================================
                     # GENERIC EXECUTION PATH
                     # Handles every module that falls through the specialised
-                    # adapters above (117-124 and all ordinary modules).
+                    # adapters above (117-124, 207-213, and all ordinary modules).
                     #
-                    # Some modules do not accept dataset_id / output_dir in
-                    # their run() method — they expose run_dataframe() instead.
-                    # Prefer run_dataframe when available, falling back to the
-                    # plain run() interface.
+                    # Modules 207-213 expose specialised run_* methods that
+                    # consume their upstream module's outputs directly from
+                    # disk. All other modules either expose run_dataframe()
+                    # (accepts dataset_id / output_dir) or the plain run().
                     # ================================================================
-                    run_dataframe = getattr(module, "run_dataframe", None)
+                    raw_dir = self.export_manager.raw_dir
 
-                    if callable(run_dataframe):
-                        result = run_dataframe(
-                            market_df.copy(),
+                    if module_id == "207":
+                        result = module.run_confidence(
+                            signal_matrix_path=raw_dir / "module206" / dataset_name / "signal_matrix.parquet",
+                            signal_components_path=raw_dir / "module206" / dataset_name / "signal_components.csv",
                             dataset_id=f"{module_id}_{dataset_name}",
                             output_dir=module_output_dir,
                         )
+
+                    elif module_id == "208":
+                        result = module.run_portfolio(
+                            signal_matrix_path=raw_dir / "module206" / dataset_name / "signal_matrix.parquet",
+                            confidence_matrix_path=raw_dir / "module207" / dataset_name / "confidence_matrix.parquet",
+                            dataset_id=f"{module_id}_{dataset_name}",
+                            output_dir=module_output_dir,
+                        )
+
+                    elif module_id == "209":
+                        result = module.run_risk_engine(
+                            portfolio_matrix_path=raw_dir / "module208" / dataset_name / "portfolio_matrix.parquet",
+                            dataset_id=f"{module_id}_{dataset_name}",
+                            output_dir=module_output_dir,
+                        )
+
+                    elif module_id == "210":
+                        result = module.run_execution(
+                            portfolio_matrix_path=raw_dir / "module209" / dataset_name / "risk_adjusted_portfolio.parquet",
+                            dataset_id=f"{module_id}_{dataset_name}",
+                            output_dir=module_output_dir,
+                        )
+
+                    elif module_id == "211":
+                        result = module.run_validation(
+                            execution_trade_log_path=raw_dir / "module210" / dataset_name / "executed_trade_log.parquet",
+                            dataset_id=f"{module_id}_{dataset_name}",
+                            output_dir=module_output_dir,
+                        )
+
+                    elif module_id == "213":
+                        result = module.run_attribution(
+                            trade_log_path=raw_dir / "module210" / dataset_name / "executed_trade_log.parquet",
+                            dataset_id=f"{module_id}_{dataset_name}",
+                            output_dir=module_output_dir,
+                        )
+
                     else:
-                        result = module.run(market_df)
+                        run_dataframe = getattr(module, "run_dataframe", None)
+
+                        if callable(run_dataframe):
+                            result = run_dataframe(
+                                market_df.copy(),
+                                dataset_id=f"{module_id}_{dataset_name}",
+                                output_dir=module_output_dir,
+                            )
+                        else:
+                            result = module.run(market_df)
 
                     duration = time.time() - start_time
 
