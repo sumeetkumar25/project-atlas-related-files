@@ -1306,12 +1306,22 @@ class ResearchRunner:
                     # GENERIC EXECUTION PATH
                     # Handles every module that falls through the specialised
                     # adapters above (117-124 and all ordinary modules).
+                    #
+                    # Some modules do not accept dataset_id / output_dir in
+                    # their run() method — they expose run_dataframe() instead.
+                    # Prefer run_dataframe when available, falling back to the
+                    # plain run() interface.
                     # ================================================================
-                    result = module.run(
-                        market_df,
-                        dataset_id=f"{module_id}_{dataset_name}",
-                        output_dir=module_output_dir,
-                    )
+                    run_dataframe = getattr(module, "run_dataframe", None)
+
+                    if callable(run_dataframe):
+                        result = run_dataframe(
+                            market_df.copy(),
+                            dataset_id=f"{module_id}_{dataset_name}",
+                            output_dir=module_output_dir,
+                        )
+                    else:
+                        result = module.run(market_df)
 
                     duration = time.time() - start_time
 
@@ -1744,20 +1754,18 @@ class ResearchRunner:
         self.logger.info(f"Failed                  : {failed}")
         self.logger.info(f"Total duration          : {total_duration:.1f}s")
 
-        # ASSUMPTION: ResearchLogger exposes `end_campaign`. If it does not,
-        # the call below should be replaced with the appropriate finalisation
-        # method used elsewhere in the project.
+        # Finalise the campaign via ResearchLogger.finish_campaign.
+        # Fallback for a positional-only signature is retained for safety.
         try:
-            self.logger.end_campaign(
+            self.logger.finish_campaign(
                 total_modules=total_modules,
                 passed=passed,
                 failed=failed,
                 duration=total_duration,
             )
         except TypeError:
-            # Fallback for a simpler signature.
             try:
-                self.logger.end_campaign(
+                self.logger.finish_campaign(
                     total_modules, passed, failed, total_duration
                 )
             except Exception:
