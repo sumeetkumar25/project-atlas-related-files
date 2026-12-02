@@ -3,7 +3,11 @@ Base Research Module
 
 Every research module must inherit from this class.
 
-UPDATED v3.15:
+UPDATED v3.16:
+- Validation-artifact derivation falls back to result.status when no
+  explicit validation key is present in result.statistics, so legacy
+  modules that complete successfully without asserting a validation
+  flag are not silently downgraded to failed validation.
 - _merge_df() enforces strict market/feature alignment at merge time:
     * row count equality
     * timestamp equality (when both sides still carry a timestamp)
@@ -11,8 +15,8 @@ UPDATED v3.15:
     * overlapping columns are dropped from features BEFORE concat so that
       duplicate 'timestamp', 'state', or any other shared column cannot
       enter the merged self.df
-- Default validation artifact derives its status from result.statistics
-  and result.errors instead of hardcoding passed=True
+- Default validation artifact derives its status from result.statistics,
+  result.status, and result.errors instead of hardcoding passed=True
 - set_dependency_features() validates dependency timestamps BEFORE dropping them
 - set_dependency_features() refuses misaligned dependencies at injection time
 - load_dataframe() copies BEFORE modifying to prevent caller DataFrame mutation
@@ -365,37 +369,55 @@ class BaseResearchModule(ABC):
         # -------------------------------
         # VALIDATION
         #
-        # Derive the passed flag from the module's own reported outcome
-        # rather than hardcoding True.
+        # Resolve the passed flag from, in priority order:
         #
-        # The previous version unconditionally wrote "passed": True when
-        # a module did not register its own validation artifact. That
-        # meant a module whose compute() failed validation — or whose
-        # compute() added errors to result.errors — could still export
-        # a validation.json claiming success. Downstream consumers
-        # (research_runner.py's campaign freeze gate, campaign audits,
-        # human review) relied on that file and were silently misled.
+        #   1. An explicit validation key in result.statistics
+        #      ("software_validation_passed" or "validation_passed").
+        #      When present, the module has asserted its own outcome
+        #      and that assertion is authoritative — provided
+        #      result.errors is empty.
         #
-        # The new logic requires TWO conditions for passed=True:
+        #   2. result.status. Legacy modules frequently complete a
+        #      successful compute() without populating any explicit
+        #      validation statistics key. Those modules still set
+        #      result.status to "completed" (or "success") on success
+        #      and flip it to "failed" on exception. Falling back to
+        #      that status (while still requiring result.errors to be
+        #      empty) preserves the integrity guarantee — a module
+        #      that errored is still caught by the errors check —
+        #      without falsely marking every legacy module as failed
+        #      validation.
         #
-        #   1. The module explicitly reported success via
-        #      result.statistics["software_validation_passed"] or
-        #      ["validation_passed"].
-        #   2. result.errors is empty.
+        #   3. Default False. If the status is not a recognised
+        #      success state and there is no explicit key, we treat
+        #      the module as not validated. Absence of evidence is
+        #      not evidence of success.
         #
-        # Missing both keys defaults to False: absence of evidence is
-        # treated as failure, not success. This is deliberate — the
-        # only path to a passing validation is a module that actually
-        # asserted it passed.
+        # In all branches, a non-empty result.errors forces
+        # passed=False.
         # -------------------------------
         if "validation" not in artifacts:
             statistics = self.result.statistics or {}
 
-            passed = statistics.get(
-                "software_validation_passed",
-                statistics.get("validation_passed", False),
+            explicit_validation = (
+                "software_validation_passed" in statistics
+                or "validation_passed" in statistics
             )
 
+            if explicit_validation:
+                passed = statistics.get(
+                    "software_validation_passed",
+                    statistics.get("validation_passed", False),
+                )
+            else:
+                status = str(getattr(self.result, "status", "")).lower()
+                passed = (
+                    status in {"completed", "complete", "success", "successful"}
+                    and not bool(self.result.errors)
+                )
+
+            # Regardless of which branch produced `passed`, a non-empty
+            # errors list means the module did not fully succeed.
             passed = bool(passed) and not bool(self.result.errors)
 
             artifacts["validation"] = {
