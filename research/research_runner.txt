@@ -1416,7 +1416,12 @@ class ResearchRunner:
                     # ------------------------------------------------------------
                     elif module_id == "202":
                         result = module.run_stability(
-                            independent_matrix_path=raw_dir / "module201" / dataset_name / "independent_feature_matrix.parquet",
+                            matrix_path=(
+                                raw_dir
+                                / "module201"
+                                / dataset_name
+                                / "independent_feature_matrix.parquet"
+                            ),
                             dataset_id=f"{module_id}_{dataset_name}",
                             output_dir=module_output_dir,
                         )
