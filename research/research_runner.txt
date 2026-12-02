@@ -144,16 +144,16 @@ class ResearchRunner:
             )
 
         return bool(validation)
-    
+
     def run(self) -> bool:
         """
         Run the full research campaign.
-        
+
         Returns:
             bool: True if successful
         """
         self.start_time = time.time()
-        
+
         # Load datasets
         self.logger.info("Loading datasets...")
         datasets = self.dataset_registry.load_all()
@@ -175,26 +175,26 @@ class ResearchRunner:
             self.logger.info(
                 f"Timeframe filter applied: {list(datasets.keys())}"
             )
-        
+
         if not datasets:
             self.logger.error("No datasets loaded!")
             return False
-        
+
         self.logger.info(f"Loaded {len(datasets)} datasets: {list(datasets.keys())}")
-        
+
         # Discover modules
         self.logger.info("Discovering modules...")
         modules = self.module_loader.discover_modules()
-        
+
         # Build execution order with proper dependency resolution
         if self.modules_filter:
             self.logger.info(f"Filtering to modules: {self.modules_filter}")
             execution_order = []
-            
+
             for module_id in self.modules_filter:
                 module_order = get_execution_order(modules, root_module=module_id)
                 execution_order.extend(module_order)
-            
+
             # Remove duplicates while preserving order
             seen = set()
             execution_order = [
@@ -203,51 +203,51 @@ class ResearchRunner:
             ]
         else:
             execution_order = get_execution_order(modules)
-        
+
         self.logger.info(f"Found {len(modules)} modules")
         self.logger.info(f"Execution order: {[m['module_id'] for m in execution_order]}")
-        
+
         if not execution_order:
             self.logger.error("No modules to execute!")
             return False
-        
+
         # Start campaign
         self.logger.start_campaign(
             "Research Campaign v1",
             execution_order,
             list(datasets.keys())
         )
-        
+
         # Run each dataset first (recommended: execute by dataset)
         all_stats = []
         index_data = []
-        
+
         # Module 112 is a cross-timeframe module.
         # It must execute once using all available timeframes together.
         MULTI_TIMEFRAME_MODULES = {"112"}
-        
+
         for dataset_name, market_df in datasets.items():
             self.logger.info(f"\n{'='*60}")
             self.logger.info(f"PROCESSING DATASET: {dataset_name}")
             self.logger.info(f"{'='*60}")
-            
+
             for module_info in execution_order:
                 module_id = module_info['module_id']
                 print(f"DEBUG: module_info={module_info!r}")
-                
+
                 # Module 112 is executed separately after all timeframe-specific
                 # modules have completed, because it requires 15m + 1h + 4h together.
                 if module_id in MULTI_TIMEFRAME_MODULES:
                     continue
-                
+
                 module_name = module_info.get('module_name', module_id)
                 dependencies = module_info.get('depends_on', [])
-                
+
                 self.logger.start_module(module_id, dataset_name)
-                
+
                 try:
                     start_time = time.time()
-                    
+
                     # Validate dependencies
                     try:
                         self.dependency_injector.validate_dependencies(
@@ -263,7 +263,7 @@ class ResearchRunner:
                             'error': str(e)
                         })
                         continue
-                    
+
                     # Create output directory
                     module_output_dir = (
                         self.export_manager.raw_dir / 
@@ -271,10 +271,10 @@ class ResearchRunner:
                         dataset_name
                     )
                     module_output_dir.mkdir(parents=True, exist_ok=True)
-                    
+
                     # Instantiate module
                     module = self.module_loader.instantiate_module(module_info)
-                    
+
                     # ----------------------------------------------------
                     # Inject dependency features / artifacts
                     # ----------------------------------------------------
@@ -1301,3 +1301,528 @@ class ResearchRunner:
                             )
 
                             continue
+
+                    # ================================================================
+                    # GENERIC EXECUTION PATH
+                    # Handles every module that falls through the specialised
+                    # adapters above (117-124 and all ordinary modules).
+                    # ================================================================
+                    result = module.run(
+                        market_df,
+                        dataset_id=f"{module_id}_{dataset_name}",
+                        output_dir=module_output_dir,
+                    )
+
+                    duration = time.time() - start_time
+
+                    if hasattr(result, "artifacts") and result.artifacts:
+                        self.artifact_store.put(
+                            dataset_name,
+                            module_id,
+                            result.artifacts,
+                        )
+                        self.logger.info(
+                            f"    Stored {len(result.artifacts)} artifacts "
+                            f"for {dataset_name}"
+                        )
+
+                    self.export_manager.export_module_outputs(
+                        module_id,
+                        dataset_name,
+                        result,
+                        module_output_dir,
+                    )
+
+                    stats_df = self.export_manager.consolidate_statistics(
+                        module_id,
+                        dataset_name,
+                        result,
+                    )
+
+                    stats_df["timestamp"] = datetime.now().isoformat()
+                    stats_df["duration"] = duration
+                    stats_df["version"] = module_info.get(
+                        "module_version", "unknown"
+                    )
+                    stats_df["has_features"] = self.artifact_store.has(
+                        dataset_name, module_id, "features"
+                    )
+                    stats_df["dataset"] = dataset_name
+
+                    all_stats.append(stats_df)
+
+                    success = (
+                        result_succeeded(result)
+                        and self._resolve_validation(result)
+                    )
+
+                    index_data.append({
+                        "module_id": module_id,
+                        "module_name": module_name,
+                        "dataset": dataset_name,
+                        "status": "PASS" if success else "FAIL",
+                        "csv_path": str(module_output_dir),
+                        "execution_time": duration,
+                        "rows": len(stats_df),
+                        "version": module_info.get(
+                            "module_version", "unknown"
+                        ),
+                        "timestamp": datetime.now().isoformat(),
+                        "dependencies": ",".join(dependencies),
+                        "has_features": self.artifact_store.has(
+                            dataset_name, module_id, "features"
+                        ),
+                    })
+
+                    self.logger.module_result(
+                        module_id,
+                        dataset_name,
+                        success,
+                        duration,
+                        len(stats_df),
+                    )
+
+                    report = self.summary_builder.build_module_report(
+                        module_id,
+                        module_info,
+                        result,
+                        dataset_name,
+                        duration,
+                    )
+
+                    self.export_manager.export_report(
+                        f"{module_id}_{dataset_name}", report
+                    )
+
+                    self.results.append({
+                        "module_id": module_id,
+                        "dataset": dataset_name,
+                        "success": success,
+                        "duration": duration,
+                        "stats_count": len(stats_df),
+                    })
+
+                    if success:
+                        self.completed_modules.add(
+                            (dataset_name, module_id)
+                        )
+
+                    self.logger.info(
+                        f"    Module {module_id} completed for {dataset_name}"
+                    )
+
+                except Exception as exc:
+                    # ------------------------------------------------------------------
+                    # Reconstructed outer exception handler.
+                    # Persist the traceback (hence the `json`/`traceback` imports),
+                    # record the failure in both `results` and `index_data`,
+                    # and continue with the next module.
+                    # ------------------------------------------------------------------
+                    duration = (
+                        time.time() - start_time
+                        if "start_time" in dir()
+                        else 0.0
+                    )
+                    error_msg = f"{type(exc).__name__}: {exc}"
+                    tb = traceback.format_exc()
+
+                    self.logger.error(
+                        f"    Module {module_id} FAILED on {dataset_name}: "
+                        f"{error_msg}"
+                    )
+                    self.logger.error(tb)
+
+                    self.results.append({
+                        "module_id": module_id,
+                        "dataset": dataset_name,
+                        "success": False,
+                        "duration": duration,
+                        "error": error_msg,
+                    })
+
+                    index_data.append({
+                        "module_id": module_id,
+                        "module_name": module_name,
+                        "dataset": dataset_name,
+                        "status": "FAIL",
+                        "csv_path": str(module_output_dir)
+                        if "module_output_dir" in dir()
+                        else "",
+                        "execution_time": duration,
+                        "rows": 0,
+                        "version": module_info.get(
+                            "module_version", "unknown"
+                        ),
+                        "timestamp": datetime.now().isoformat(),
+                        "dependencies": ",".join(dependencies),
+                        "has_features": False,
+                        "error": error_msg,
+                    })
+
+                    # Persist a structured error file for post-mortem analysis.
+                    try:
+                        error_dir = self.output_dir / "errors"
+                        error_dir.mkdir(parents=True, exist_ok=True)
+                        error_file = (
+                            error_dir
+                            / f"module{module_id}_{dataset_name}_error.json"
+                        )
+                        with open(error_file, "w", encoding="utf-8") as fh:
+                            json.dump(
+                                {
+                                    "module_id": module_id,
+                                    "module_name": module_name,
+                                    "dataset": dataset_name,
+                                    "error": error_msg,
+                                    "traceback": tb,
+                                    "timestamp": datetime.now().isoformat(),
+                                    "dependencies": dependencies,
+                                },
+                                fh,
+                                indent=2,
+                            )
+                    except Exception:
+                        # Never let error-reporting mask the original failure.
+                        pass
+
+                    continue
+
+        # ====================================================================
+        # MULTI-TIMEFRAME MODULES (module 112)
+        # Executed once after every per-dataset module has completed.
+        # ====================================================================
+        for module_info in execution_order:
+            module_id = module_info["module_id"]
+            if module_id not in MULTI_TIMEFRAME_MODULES:
+                continue
+
+            module_name = module_info.get("module_name", module_id)
+            dependencies = module_info.get("depends_on", [])
+
+            self.logger.info(f"\n{'='*60}")
+            self.logger.info(
+                f"PROCESSING MULTI-TIMEFRAME MODULE: {module_id}"
+            )
+            self.logger.info(f"{'='*60}")
+
+            self.logger.start_module(module_id, "multi_timeframe")
+
+            try:
+                start_time = time.time()
+
+                # Validate that every dependency finished for EVERY dataset.
+                for ds_name in datasets:
+                    try:
+                        self.dependency_injector.validate_dependencies(
+                            ds_name,
+                            module_id,
+                            dependencies,
+                            self.completed_modules,
+                        )
+                    except RuntimeError as dep_err:
+                        raise RuntimeError(
+                            f"Multi-timeframe dependency validation failed "
+                            f"for dataset {ds_name}: {dep_err}"
+                        )
+
+                module_output_dir = (
+                    self.export_manager.raw_dir
+                    / f"module{module_id}"
+                    / "multi_timeframe"
+                )
+                module_output_dir.mkdir(parents=True, exist_ok=True)
+
+                module = self.module_loader.instantiate_module(module_info)
+
+                # ASSUMPTION: multi-timeframe modules accept the full
+                # {timeframe: DataFrame} mapping via `run`. Swap for a
+                # dedicated method (e.g. `run_multi_timeframe`) if your
+                # BaseResearchModule exposes one.
+                result = module.run(
+                    datasets,
+                    dataset_id=f"{module_id}_multi_timeframe",
+                    output_dir=module_output_dir,
+                )
+
+                duration = time.time() - start_time
+
+                if hasattr(result, "artifacts") and result.artifacts:
+                    self.artifact_store.put(
+                        "multi_timeframe", module_id, result.artifacts
+                    )
+                    self.logger.info(
+                        f"    Stored {len(result.artifacts)} artifacts "
+                        f"for multi-timeframe module {module_id}"
+                    )
+
+                self.export_manager.export_module_outputs(
+                    module_id, "multi_timeframe", result, module_output_dir
+                )
+
+                stats_df = self.export_manager.consolidate_statistics(
+                    module_id, "multi_timeframe", result
+                )
+
+                stats_df["timestamp"] = datetime.now().isoformat()
+                stats_df["duration"] = duration
+                stats_df["version"] = module_info.get(
+                    "module_version", "unknown"
+                )
+                stats_df["has_features"] = self.artifact_store.has(
+                    "multi_timeframe", module_id, "features"
+                )
+                stats_df["dataset"] = "multi_timeframe"
+
+                all_stats.append(stats_df)
+
+                success = (
+                    result_succeeded(result)
+                    and self._resolve_validation(result)
+                )
+
+                index_data.append({
+                    "module_id": module_id,
+                    "module_name": module_name,
+                    "dataset": "multi_timeframe",
+                    "status": "PASS" if success else "FAIL",
+                    "csv_path": str(module_output_dir),
+                    "execution_time": duration,
+                    "rows": len(stats_df),
+                    "version": module_info.get(
+                        "module_version", "unknown"
+                    ),
+                    "timestamp": datetime.now().isoformat(),
+                    "dependencies": ",".join(dependencies),
+                    "has_features": self.artifact_store.has(
+                        "multi_timeframe", module_id, "features"
+                    ),
+                })
+
+                self.logger.module_result(
+                    module_id,
+                    "multi_timeframe",
+                    success,
+                    duration,
+                    len(stats_df),
+                )
+
+                report = self.summary_builder.build_module_report(
+                    module_id,
+                    module_info,
+                    result,
+                    "multi_timeframe",
+                    duration,
+                )
+
+                self.export_manager.export_report(
+                    f"{module_id}_multi_timeframe", report
+                )
+
+                self.results.append({
+                    "module_id": module_id,
+                    "dataset": "multi_timeframe",
+                    "success": success,
+                    "duration": duration,
+                    "stats_count": len(stats_df),
+                })
+
+                if success:
+                    self.completed_modules.add(
+                        ("multi_timeframe", module_id)
+                    )
+
+                self.logger.info(
+                    f"    Module {module_id} completed (multi-timeframe)"
+                )
+
+            except Exception as exc:
+                duration = (
+                    time.time() - start_time
+                    if "start_time" in dir()
+                    else 0.0
+                )
+                error_msg = f"{type(exc).__name__}: {exc}"
+                tb = traceback.format_exc()
+
+                self.logger.error(
+                    f"    Multi-timeframe module {module_id} FAILED: "
+                    f"{error_msg}"
+                )
+                self.logger.error(tb)
+
+                self.results.append({
+                    "module_id": module_id,
+                    "dataset": "multi_timeframe",
+                    "success": False,
+                    "duration": duration,
+                    "error": error_msg,
+                })
+
+                index_data.append({
+                    "module_id": module_id,
+                    "module_name": module_name,
+                    "dataset": "multi_timeframe",
+                    "status": "FAIL",
+                    "csv_path": "",
+                    "execution_time": duration,
+                    "rows": 0,
+                    "version": module_info.get(
+                        "module_version", "unknown"
+                    ),
+                    "timestamp": datetime.now().isoformat(),
+                    "dependencies": ",".join(dependencies),
+                    "has_features": False,
+                    "error": error_msg,
+                })
+
+                try:
+                    error_dir = self.output_dir / "errors"
+                    error_dir.mkdir(parents=True, exist_ok=True)
+                    error_file = (
+                        error_dir
+                        / f"module{module_id}_multi_timeframe_error.json"
+                    )
+                    with open(error_file, "w", encoding="utf-8") as fh:
+                        json.dump(
+                            {
+                                "module_id": module_id,
+                                "dataset": "multi_timeframe",
+                                "error": error_msg,
+                                "traceback": tb,
+                                "timestamp": datetime.now().isoformat(),
+                                "dependencies": dependencies,
+                            },
+                            fh,
+                            indent=2,
+                        )
+                except Exception:
+                    pass
+
+                continue
+
+        # ====================================================================
+        # FINAL SUMMARY
+        # ====================================================================
+        self.end_time = time.time()
+        total_duration = self.end_time - self.start_time
+
+        # Persist combined statistics (guard against empty list).
+        if all_stats:
+            try:
+                combined_stats = pd.concat(all_stats, ignore_index=True)
+                stats_path = self.output_dir / "all_statistics.csv"
+                combined_stats.to_csv(stats_path, index=False)
+                self.logger.info(
+                    f"Saved combined statistics: {stats_path} "
+                    f"({len(combined_stats)} rows)"
+                )
+            except Exception as exc:
+                self.logger.error(
+                    f"Failed to write combined statistics: {exc}"
+                )
+
+        # Persist the module index.
+        if index_data:
+            try:
+                index_df = pd.DataFrame(index_data)
+                index_path = self.output_dir / "module_index.csv"
+                index_df.to_csv(index_path, index=False)
+                self.logger.info(f"Saved module index: {index_path}")
+            except Exception as exc:
+                self.logger.error(f"Failed to write module index: {exc}")
+
+        # Compute campaign-level totals.
+        total_modules = len(self.results)
+        passed = sum(1 for r in self.results if r.get("success"))
+        failed = total_modules - passed
+
+        self.logger.info(f"\n{'='*60}")
+        self.logger.info("CAMPAIGN COMPLETE")
+        self.logger.info(f"{'='*60}")
+        self.logger.info(f"Total module executions : {total_modules}")
+        self.logger.info(f"Passed                  : {passed}")
+        self.logger.info(f"Failed                  : {failed}")
+        self.logger.info(f"Total duration          : {total_duration:.1f}s")
+
+        # ASSUMPTION: ResearchLogger exposes `end_campaign`. If it does not,
+        # the call below should be replaced with the appropriate finalisation
+        # method used elsewhere in the project.
+        try:
+            self.logger.end_campaign(
+                total_modules=total_modules,
+                passed=passed,
+                failed=failed,
+                duration=total_duration,
+            )
+        except TypeError:
+            # Fallback for a simpler signature.
+            try:
+                self.logger.end_campaign(
+                    total_modules, passed, failed, total_duration
+                )
+            except Exception:
+                pass
+
+        return failed == 0
+
+
+def main() -> None:
+    """CLI entry point for the research runner."""
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="Run a Project Atlas research campaign."
+    )
+    parser.add_argument(
+        "--data-path",
+        type=Path,
+        default=None,
+        help="Path to raw data directory.",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="Path to output directory.",
+    )
+    parser.add_argument(
+        "--log-dir",
+        type=Path,
+        default=None,
+        help="Path to log directory.",
+    )
+    parser.add_argument(
+        "--modules",
+        nargs="+",
+        default=None,
+        help="Module IDs to run (default: all).",
+    )
+    parser.add_argument(
+        "--timeframes",
+        nargs="+",
+        default=None,
+        help="Timeframes to load, e.g. 15m 1h 4h (default: all).",
+    )
+
+    args = parser.parse_args()
+
+    runner = ResearchRunner(
+        data_path=args.data_path,
+        output_dir=args.output_dir,
+        log_dir=args.log_dir,
+        modules_filter=args.modules,
+        timeframes_filter=args.timeframes,
+    )
+
+    try:
+        success = runner.run()
+    except Exception as exc:  # pragma: no cover - top-level safety net
+        traceback.print_exc()
+        print(f"\nFATAL: research campaign crashed: {exc}", file=sys.stderr)
+        sys.exit(2)
+
+    sys.exit(0 if success else 1)
+
+
+if __name__ == "__main__":
+    main()
