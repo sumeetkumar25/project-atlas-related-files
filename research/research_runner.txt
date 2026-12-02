@@ -39,6 +39,29 @@ from atlas.research.topological_sort import (
 class ResearchRunner:
     """Main runner for research campaigns with dataset-aware dependency injection."""
 
+    # Authoritative dependency graph for modules whose manifest
+    # declarations are incomplete or empty. Applied to `modules`
+    # before topological sort, AND re-applied inside the per-module
+    # loop as a defensive guarantee.
+    DEPENDENCY_OVERRIDES = {
+        "100": ["005", "035", "036", "037"],
+        "126": ["100", "102", "035", "037"],
+        "200": ["126"],
+        "201": ["200"],
+        "202": ["201"],
+        "203": ["202"],
+        "204": ["203"],
+        "205": ["202", "203", "204"],
+        "206": ["205"],
+        "207": ["206"],
+        "208": ["206", "207"],
+        "209": ["208"],
+        "210": ["209"],
+        "211": ["210"],
+        "212": ["210"],
+        "213": ["210"],
+    }
+
     def __init__(
         self,
         data_path: Path = None,
@@ -186,6 +209,19 @@ class ResearchRunner:
         self.logger.info("Discovering modules...")
         modules = self.module_loader.discover_modules()
 
+        # ------------------------------------------------------------
+        # Apply dependency overrides BEFORE computing execution order
+        # so that topological sort sees the authoritative dependency
+        # graph (the manifests for 100, 126, 200-213 ship with empty
+        # or incomplete depends_on lists).
+        # ------------------------------------------------------------
+        for module_def in modules:
+            mid = module_def.get("module_id")
+            if mid in self.DEPENDENCY_OVERRIDES:
+                module_def["depends_on"] = list(
+                    self.DEPENDENCY_OVERRIDES[mid]
+                )
+
         # Build execution order with proper dependency resolution
         if self.modules_filter:
             self.logger.info(f"Filtering to modules: {self.modules_filter}")
@@ -241,7 +277,16 @@ class ResearchRunner:
                     continue
 
                 module_name = module_info.get('module_name', module_id)
-                dependencies = module_info.get('depends_on', [])
+
+                # Dependency list is authoritative from the override
+                # when present; otherwise use whatever the manifest
+                # declared. The override also applied to `modules`
+                # before topological sort, so execution ordering is
+                # already consistent with this list.
+                dependencies = self.DEPENDENCY_OVERRIDES.get(
+                    module_id,
+                    module_info.get('depends_on', [])
+                )
 
                 self.logger.start_module(module_id, dataset_name)
 
@@ -1305,16 +1350,115 @@ class ResearchRunner:
                     # ================================================================
                     # GENERIC EXECUTION PATH
                     # Handles every module that falls through the specialised
-                    # adapters above (117-124, 207-213, and all ordinary modules).
-                    #
-                    # Modules 207-213 expose specialised run_* methods that
-                    # consume their upstream module's outputs directly from
-                    # disk. All other modules either expose run_dataframe()
-                    # (accepts dataset_id / output_dir) or the plain run().
+                    # adapters above. Modules 100, 202-213 have specialised
+                    # entry points below; all remaining modules either expose
+                    # run_dataframe() (accepts dataset_id / output_dir) or the
+                    # plain run().
                     # ================================================================
                     raw_dir = self.export_manager.raw_dir
 
-                    if module_id == "207":
+                    # ------------------------------------------------------------
+                    # Module 100: enrich market_df with dependency features
+                    # from Modules 005, 035, 036, 037, then run_dataframe.
+                    # ------------------------------------------------------------
+                    if module_id == "100":
+                        dependency_columns = {
+                            "005": "trend_persistence",
+                            "035": "hurst_exponent",
+                            "036": "dfa_alpha",
+                            "037": "normalized_entropy",
+                        }
+
+                        enriched_df = market_df.copy().reset_index(drop=True)
+
+                        for dependency_id, column_name in dependency_columns.items():
+                            artifacts = self.artifact_store.get(
+                                dataset_name,
+                                dependency_id,
+                            )
+
+                            if not artifacts or "features" not in artifacts:
+                                raise RuntimeError(
+                                    f"Module 100 missing features from Module "
+                                    f"{dependency_id} for {dataset_name}"
+                                )
+
+                            feature_df = artifacts["features"].reset_index(drop=True)
+
+                            if column_name not in feature_df.columns:
+                                raise RuntimeError(
+                                    f"Module {dependency_id} does not provide "
+                                    f"'{column_name}'"
+                                )
+
+                            if len(feature_df) != len(enriched_df):
+                                raise RuntimeError(
+                                    f"Row mismatch for Module {dependency_id}: "
+                                    f"{len(feature_df)} != {len(enriched_df)}"
+                                )
+
+                            enriched_df[column_name] = feature_df[column_name]
+
+                        result = module.run_dataframe(
+                            enriched_df,
+                            dataset_id=f"{module_id}_{dataset_name}",
+                            output_dir=module_output_dir,
+                        )
+
+                    # ------------------------------------------------------------
+                    # Modules 202-206: specialised feature-pipeline methods.
+                    #
+                    # Artifact paths follow the on-disk contract under
+                    # raw_dir / module<NNN> / <timeframe> / <file>. The
+                    # parameter names below match those file names using
+                    # the existing *_path convention; adjust them if any
+                    # upstream module uses a different keyword.
+                    # ------------------------------------------------------------
+                    elif module_id == "202":
+                        result = module.run_stability(
+                            independent_matrix_path=raw_dir / "module201" / dataset_name / "independent_feature_matrix.parquet",
+                            dataset_id=f"{module_id}_{dataset_name}",
+                            output_dir=module_output_dir,
+                        )
+
+                    elif module_id == "203":
+                        result = module.run_predictive(
+                            stable_matrix_path=raw_dir / "module202" / dataset_name / "stable_feature_matrix.parquet",
+                            dataset_id=f"{module_id}_{dataset_name}",
+                            output_dir=module_output_dir,
+                        )
+
+                    elif module_id == "204":
+                        result = module.run_redundancy_synergy(
+                            predictive_matrix_path=raw_dir / "module203" / dataset_name / "predictive_feature_matrix.parquet",
+                            dataset_id=f"{module_id}_{dataset_name}",
+                            output_dir=module_output_dir,
+                        )
+
+                    elif module_id == "205":
+                        result = module.run_selection(
+                            predictive_matrix_path=raw_dir / "module203" / dataset_name / "predictive_feature_matrix.parquet",
+                            stability_path=raw_dir / "module202" / dataset_name / "feature_stability.csv",
+                            predictive_scores_path=raw_dir / "module203" / dataset_name / "predictive_feature_scores.csv",
+                            redundancy_path=raw_dir / "module204" / dataset_name / "feature_redundancy.csv",
+                            removed_redundant_path=raw_dir / "module204" / dataset_name / "removed_redundant_features.csv",
+                            dataset_id=f"{module_id}_{dataset_name}",
+                            output_dir=module_output_dir,
+                        )
+
+                    elif module_id == "206":
+                        result = module.run_signal_construction(
+                            selected_features_path=raw_dir / "module205" / dataset_name / "selected_features.csv",
+                            feature_scores_path=raw_dir / "module205" / dataset_name / "feature_scores.csv",
+                            predictive_matrix_path=raw_dir / "module203" / dataset_name / "predictive_feature_matrix.parquet",
+                            dataset_id=f"{module_id}_{dataset_name}",
+                            output_dir=module_output_dir,
+                        )
+
+                    # ------------------------------------------------------------
+                    # Modules 207-213: execution / risk / validation chain.
+                    # ------------------------------------------------------------
+                    elif module_id == "207":
                         result = module.run_confidence(
                             signal_matrix_path=raw_dir / "module206" / dataset_name / "signal_matrix.parquet",
                             signal_components_path=raw_dir / "module206" / dataset_name / "signal_components.csv",
@@ -1554,7 +1698,10 @@ class ResearchRunner:
                 continue
 
             module_name = module_info.get("module_name", module_id)
-            dependencies = module_info.get("depends_on", [])
+            dependencies = self.DEPENDENCY_OVERRIDES.get(
+                module_id,
+                module_info.get("depends_on", [])
+            )
 
             self.logger.info(f"\n{'='*60}")
             self.logger.info(
