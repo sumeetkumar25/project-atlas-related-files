@@ -168,6 +168,48 @@ class ResearchRunner:
 
         return bool(validation)
 
+    def _attach_market_columns(
+        self,
+        matrix_path: Path,
+        market_df: pd.DataFrame,
+        output_path: Path,
+    ) -> Path:
+        """Attach timestamp-aligned market columns required downstream."""
+
+        matrix = pd.read_parquet(matrix_path).copy()
+        prices = market_df[
+            ["timestamp", "open", "high", "low", "close", "volume"]
+        ].copy()
+
+        matrix["timestamp"] = pd.to_datetime(matrix["timestamp"])
+        prices["timestamp"] = pd.to_datetime(prices["timestamp"])
+
+        price_columns = ["open", "high", "low", "close", "volume"]
+
+        matrix = matrix.drop(
+            columns=[c for c in price_columns if c in matrix.columns],
+            errors="ignore",
+        )
+
+        enriched = matrix.merge(
+            prices,
+            on="timestamp",
+            how="left",
+            validate="one_to_one",
+        )
+
+        if enriched["close"].isna().any():
+            missing = int(enriched["close"].isna().sum())
+            raise ValueError(
+                f"Market-price alignment failed for {matrix_path}. "
+                f"Missing close prices: {missing}"
+            )
+
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        enriched.to_parquet(output_path, index=False)
+
+        return output_path
+
     def run(self) -> bool:
         """
         Run the full research campaign.
@@ -1408,12 +1450,12 @@ class ResearchRunner:
                     # ------------------------------------------------------------
                     # Modules 202-206: specialised feature-pipeline methods.
                     #
-                    # Keyword names below match the actual signatures of each
-                    # module's run_* method:
-                    #   - 202, 203, 204: primary matrix arg is `matrix_path`
-                    #   - 205: five positional-data args use predictive_matrix
-                    #          and *_file conventions
-                    #   - 206: signal construction still uses *_path keywords
+                    # 203, 204 and 209 need market-price columns (open/high/
+                    # low/close/volume) attached to their input parquet
+                    # before the module consumes it. `_attach_market_columns`
+                    # merges them in on `timestamp` with strict one-to-one
+                    # alignment and writes an enriched parquet under
+                    # module_output_dir/input/ for reproducibility.
                     # ------------------------------------------------------------
                     elif module_id == "202":
                         result = module.run_stability(
@@ -1423,15 +1465,27 @@ class ResearchRunner:
                         )
 
                     elif module_id == "203":
-                        result = module.run_predictive(
+                        stable_input = self._attach_market_columns(
                             matrix_path=raw_dir / "module202" / dataset_name / "stable_feature_matrix.parquet",
+                            market_df=market_df,
+                            output_path=module_output_dir / "input" / "stable_feature_matrix_with_prices.parquet",
+                        )
+
+                        result = module.run_predictive(
+                            matrix_path=stable_input,
                             dataset_id=f"{module_id}_{dataset_name}",
                             output_dir=module_output_dir,
                         )
 
                     elif module_id == "204":
-                        result = module.run_redundancy_synergy(
+                        predictive_input = self._attach_market_columns(
                             matrix_path=raw_dir / "module203" / dataset_name / "predictive_feature_matrix.parquet",
+                            market_df=market_df,
+                            output_path=module_output_dir / "input" / "predictive_feature_matrix_with_prices.parquet",
+                        )
+
+                        result = module.run_redundancy_synergy(
+                            matrix_path=predictive_input,
                             dataset_id=f"{module_id}_{dataset_name}",
                             output_dir=module_output_dir,
                         )
@@ -1476,8 +1530,14 @@ class ResearchRunner:
                         )
 
                     elif module_id == "209":
+                        portfolio_input = self._attach_market_columns(
+                            matrix_path=raw_dir / "module208" / dataset_name / "portfolio_matrix.parquet",
+                            market_df=market_df,
+                            output_path=module_output_dir / "input" / "portfolio_matrix_with_prices.parquet",
+                        )
+
                         result = module.run_risk_engine(
-                            portfolio_matrix_path=raw_dir / "module208" / dataset_name / "portfolio_matrix.parquet",
+                            portfolio_matrix_path=portfolio_input,
                             dataset_id=f"{module_id}_{dataset_name}",
                             output_dir=module_output_dir,
                         )
