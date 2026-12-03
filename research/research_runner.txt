@@ -1411,102 +1411,47 @@ class ResearchRunner:
                     # Keyword names below match the actual signatures of each
                     # module's run_* method:
                     #   - 202, 203, 204: primary matrix arg is `matrix_path`
-                    #   - 205: five positional-data args use the *_file /
-                    #          predictive_matrix convention
+                    #   - 205: five positional-data args use predictive_matrix
+                    #          and *_file conventions
                     #   - 206: signal construction still uses *_path keywords
                     # ------------------------------------------------------------
                     elif module_id == "202":
                         result = module.run_stability(
-                            matrix_path=(
-                                raw_dir
-                                / "module201"
-                                / dataset_name
-                                / "independent_feature_matrix.parquet"
-                            ),
+                            matrix_path=raw_dir / "module201" / dataset_name / "independent_feature_matrix.parquet",
                             dataset_id=f"{module_id}_{dataset_name}",
                             output_dir=module_output_dir,
                         )
 
                     elif module_id == "203":
                         result = module.run_predictive(
-                            matrix_path=(
-                                raw_dir
-                                / "module202"
-                                / dataset_name
-                                / "stable_feature_matrix.parquet"
-                            ),
+                            matrix_path=raw_dir / "module202" / dataset_name / "stable_feature_matrix.parquet",
                             dataset_id=f"{module_id}_{dataset_name}",
                             output_dir=module_output_dir,
                         )
 
                     elif module_id == "204":
                         result = module.run_redundancy_synergy(
-                            matrix_path=(
-                                raw_dir
-                                / "module203"
-                                / dataset_name
-                                / "predictive_feature_matrix.parquet"
-                            ),
+                            matrix_path=raw_dir / "module203" / dataset_name / "predictive_feature_matrix.parquet",
                             dataset_id=f"{module_id}_{dataset_name}",
                             output_dir=module_output_dir,
                         )
 
                     elif module_id == "205":
                         result = module.run_selection(
-                            predictive_matrix=(
-                                raw_dir
-                                / "module203"
-                                / dataset_name
-                                / "predictive_feature_matrix.parquet"
-                            ),
-                            stability_file=(
-                                raw_dir
-                                / "module202"
-                                / dataset_name
-                                / "feature_stability.csv"
-                            ),
-                            interaction_file=(
-                                raw_dir
-                                / "module203"
-                                / dataset_name
-                                / "predictive_feature_scores.csv"
-                            ),
-                            redundancy_file=(
-                                raw_dir
-                                / "module204"
-                                / dataset_name
-                                / "feature_redundancy.csv"
-                            ),
-                            removed_file=(
-                                raw_dir
-                                / "module204"
-                                / dataset_name
-                                / "removed_redundant_features.csv"
-                            ),
+                            predictive_matrix=raw_dir / "module203" / dataset_name / "predictive_feature_matrix.parquet",
+                            stability_file=raw_dir / "module202" / dataset_name / "feature_stability.csv",
+                            interaction_file=raw_dir / "module203" / dataset_name / "predictive_feature_scores.csv",
+                            redundancy_file=raw_dir / "module204" / dataset_name / "feature_redundancy.csv",
+                            removed_file=raw_dir / "module204" / dataset_name / "removed_redundant_features.csv",
                             dataset_id=f"{module_id}_{dataset_name}",
                             output_dir=module_output_dir,
                         )
 
                     elif module_id == "206":
                         result = module.run_signal_construction(
-                            selected_features_path=(
-                                raw_dir
-                                / "module205"
-                                / dataset_name
-                                / "selected_features.csv"
-                            ),
-                            feature_scores_path=(
-                                raw_dir
-                                / "module205"
-                                / dataset_name
-                                / "feature_scores.csv"
-                            ),
-                            predictive_matrix_path=(
-                                raw_dir
-                                / "module203"
-                                / dataset_name
-                                / "predictive_feature_matrix.parquet"
-                            ),
+                            selected_features_path=raw_dir / "module205" / dataset_name / "selected_features.csv",
+                            feature_scores_path=raw_dir / "module205" / dataset_name / "feature_scores.csv",
+                            predictive_matrix_path=raw_dir / "module203" / dataset_name / "predictive_feature_matrix.parquet",
                             dataset_id=f"{module_id}_{dataset_name}",
                             output_dir=module_output_dir,
                         )
@@ -1552,7 +1497,6 @@ class ResearchRunner:
                         )
 
                     elif module_id == "212":
-                        # Module 212: Monte Carlo validation
                         result = module.run_validation(
                             trade_log_path=raw_dir / "module210" / dataset_name / "executed_trade_log.parquet",
                             dataset_id=f"{module_id}_{dataset_name}",
