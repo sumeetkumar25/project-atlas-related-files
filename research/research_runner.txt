@@ -359,8 +359,18 @@ class ResearchRunner:
                     )
                     module_output_dir.mkdir(parents=True, exist_ok=True)
 
-                    # Instantiate module
-                    module = self.module_loader.instantiate_module(module_info)
+                    # Instantiate module.
+                    #
+                    # Module 211 requires the active dataset timeframe
+                    # at construction time. Every other module uses the
+                    # default single-argument constructor.
+                    if module_id == "211":
+                        module = self.module_loader.instantiate_module(
+                            module_info,
+                            timeframe=dataset_name,
+                        )
+                    else:
+                        module = self.module_loader.instantiate_module(module_info)
 
                     # ----------------------------------------------------
                     # Inject dependency features / artifacts
